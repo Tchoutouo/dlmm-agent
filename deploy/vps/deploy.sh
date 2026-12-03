@@ -54,17 +54,18 @@ if ! flock -n 9; then
   flock -w "$LOCK_TIMEOUT" 9 || die 6 "verrou non obtenu après ${LOCK_TIMEOUT} s"
 fi
 
-for f in agent.env dashboard.env; do
-  [[ -f "$envdir/$f" ]] || die 4 "environnement $env incomplet : $envdir/$f manquant"
-done
-[[ -d "$envdir/data" ]] || die 4 "environnement $env incomplet : $envdir/data manquant"
-
-# --- 3. Le commit doit appartenir à la branche de l'environnement.
+# --- 3. Le commit doit appartenir à la branche de l'environnement (frontière de
+#        sécurité : vérifiée avant tout le reste).
 log "récupération de la branche $branch"
 git -C "$REPO" fetch --quiet --prune origin "+refs/heads/$branch:refs/heads/$branch" \
   || die 3 "récupération de la branche $branch impossible"
 git -C "$REPO" merge-base --is-ancestor "$sha" "refs/heads/$branch" 2>/dev/null \
   || die 3 "commit $sha absent de la branche $branch"
+
+for f in agent.env dashboard.env; do
+  [[ -f "$envdir/$f" ]] || die 4 "environnement $env incomplet : $envdir/$f manquant"
+done
+[[ -d "$envdir/data" ]] || die 4 "environnement $env incomplet : $envdir/data manquant"
 
 # --- 4. Release identifiée par le contenu (tree hash) : un merge test → master au
 #        contenu identique réutilise les images déjà testées.
