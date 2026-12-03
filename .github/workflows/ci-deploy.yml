@@ -65,13 +65,16 @@ jobs:
         run: |
           bash deploy/vps/tests/test_lib.sh
           bash deploy/vps/tests/test_deploy.sh
+          bash deploy/vps/tests/test_deploy_flow.sh
 
   deploy:
     name: Déploiement
     needs: tests
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/test' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Attente du verrou (20 min max) + construction + santé. Si le job est coupé, le
+    # déploiement continue quand même sur le VPS (détaché, journal dans /opt/dlmm-agent/logs).
+    timeout-minutes: 45
     environment:
       name: ${{ github.ref == 'refs/heads/master' && 'production' || 'test' }}
       url: ${{ github.ref == 'refs/heads/master' && 'https://dlmm.yvaltt.com' || 'https://dlmm-test.yvaltt.com' }}

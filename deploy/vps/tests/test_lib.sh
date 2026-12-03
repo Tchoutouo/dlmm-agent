@@ -57,12 +57,15 @@ expect_ok   should_rotate "aaaaaaaaaaaa" "bbbbbbbbbbbb"
 expect_fail should_rotate "bbbbbbbbbbbb" "bbbbbbbbbbbb"   # même version : ne pas écraser previous
 expect_fail should_rotate "" "bbbbbbbbbbbb"               # premier déploiement
 
-# --- dashboard_ok : seul 401 prouve que l'appli tourne ET que le mot de passe est actif
-expect_ok   dashboard_ok 401
-expect_fail dashboard_ok 200                              # mot de passe absent
-expect_fail dashboard_ok 403                              # DASHBOARD_PASSWORD non défini (accès distant refusé)
-expect_fail dashboard_ok 502
-expect_fail dashboard_ok ""                               # aucune réponse
+# --- dashboard_verdict : seul 401 prouve que l'appli tourne ET que le mot de passe est
+#     actif ; 200/403 = le mot de passe ne sera jamais actif (inutile d'attendre) ;
+#     le reste = pas encore prêt
+expect_out "$(dashboard_verdict 401)" "ok"
+expect_out "$(dashboard_verdict 200)" "fatal"      # répond sans exiger le mot de passe
+expect_out "$(dashboard_verdict 403)" "fatal"      # DASHBOARD_PASSWORD non défini (accès distant refusé)
+expect_out "$(dashboard_verdict 502)" "wait"
+expect_out "$(dashboard_verdict "")" "wait"        # aucune réponse (conteneur qui démarre)
+expect_out "$(dashboard_verdict abc)" "wait"
 
 # --- agent_ok : en marche, jamais redémarré, depuis au moins 90 s
 expect_ok   agent_ok running 0 90
@@ -83,22 +86,6 @@ expect_out "$(restart_delta 1 "")" "1"     # référence inconnue (conteneur abs
 expect_out "$(restart_delta 2 5)" "2"      # conteneur remplacé depuis la mesure : compteur reparti de zéro
 expect_fail restart_delta "" 0             # docker inspect en échec
 expect_fail restart_delta 1 abc
-
-# --- http_status_from_wget : code HTTP lu dans les en-têtes de `wget -S` (BusyBox),
-#     jamais dans sa ligne d'erreur « wget: server returned error: HTTP/1.1 … »
-W401=$'  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized'
-W200=$'  HTTP/1.1 200 OK\n  Content-Type: text/html; charset=utf-8\n  Content-Length: 30326'
-W308_401=$'  HTTP/1.1 308 Permanent Redirect\n  Location: http://x/\n  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized'
-W502=$'  HTTP/1.1 502 Bad Gateway\nwget: server returned error: HTTP/1.1 502 Bad Gateway'
-WREFUSED="wget: can't connect to remote host (172.20.0.5): Connection refused"
-WBADADDR="wget: bad address 'dlmm-test-dashboard:3000'"
-expect_out "$(printf '%s\n' "$W401" | http_status_from_wget)" "401"
-expect_out "$(printf '%s\n' "$W200" | http_status_from_wget)" "200"
-expect_out "$(printf '%s\n' "$W308_401" | http_status_from_wget)" "401"   # dernier statut après redirection
-expect_out "$(printf '%s\n' "$W502" | http_status_from_wget)" "502"
-expect_out "$(printf '%s\n' "$WREFUSED" | http_status_from_wget)" ""      # pas de réponse HTTP
-expect_out "$(printf '%s\n' "$WBADADDR" | http_status_from_wget)" ""
-expect_fail http_status_from_wget </dev/null
 
 if (( FAIL > 0 )); then
   printf '%d échec(s) sur %d tests\n' "$FAIL" "$((PASS + FAIL))"
