@@ -38,10 +38,15 @@ should_rotate() {
   [[ -n "${1-}" && "${1-}" != "${2-}" ]]
 }
 
-# dashboard_ok <code HTTP> → vrai seulement pour 401 : l'appli répond ET exige
-# le mot de passe (200 = exposé sans mot de passe, 403 = DASHBOARD_PASSWORD absent).
-dashboard_ok() {
-  [[ "${1-}" == "401" ]]
+# dashboard_verdict <code HTTP> → « ok » (401 : l'appli répond ET exige le mot de
+# passe), « fatal » (200 : exposé sans mot de passe ; 403 : DASHBOARD_PASSWORD absent —
+# inutile d'attendre) ou « wait » (pas encore prêt : aucune réponse, 502…).
+dashboard_verdict() {
+  case "${1-}" in
+    401) printf 'ok\n' ;;
+    200 | 403) printf 'fatal\n' ;;
+    *) printf 'wait\n' ;;
+  esac
 }
 
 # restart_delta <redémarrages actuels> <redémarrages mesurés à la bascule> → nombre de
@@ -59,18 +64,6 @@ restart_delta() {
   else
     printf '%s\n' "$(( 10#$now ))"
   fi
-}
-
-# http_status_from_wget < sortie de `wget -S` (BusyBox) → affiche le dernier code
-# HTTP des lignes d'en-tête (« ␣␣HTTP/1.1 401 Unauthorized »), en ignorant la ligne
-# d'erreur « wget: server returned error: HTTP/1.1 … » ; échoue s'il n'y en a aucun.
-http_status_from_wget() {
-  local line code="" re='^[[:space:]]+HTTP/[0123456789.]+ ([0123456789]{3})'
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" =~ $re ]]; then code=${BASH_REMATCH[1]}; fi
-  done
-  [[ -n "$code" ]] || return 1
-  printf '%s\n' "$code"
 }
 
 # agent_ok <état> <nombre de redémarrages> <uptime en secondes> → vrai si
