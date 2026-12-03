@@ -1,0 +1,75 @@
+# Stack dlmm-agent d'UN environnement (test ou prod), lancée par deploy/vps/deploy.sh :
+#   DLMM_ENV=<test|prod> IMAGE_TAG=<tag> ENV_DIR=/opt/dlmm-agent/<env> \
+#     docker compose -p dlmm-<env> -f deploy/docker-compose.yml up -d
+# Les secrets (agent.env, dashboard.env) et le journal SQLite restent dans ENV_DIR, sur le VPS.
+name: dlmm-${DLMM_ENV:?DLMM_ENV requis (test ou prod)}
+
+services:
+  # Agent : paper trading autonome, un tick toutes les heures (aucune transaction)
+  agent:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.agent
+    image: dlmm-agent:${IMAGE_TAG:?IMAGE_TAG requis}
+    container_name: dlmm-${DLMM_ENV}-agent
+    restart: unless-stopped
+    env_file: ${ENV_DIR:?ENV_DIR requis}/agent.env
+    environment:
+      JOURNAL_DB_PATH: /app/data/journal.db
+      ML_ENABLED: "true"
+      ML_SERVICE_URL: http://ml:8000
+    volumes:
+      - ${ENV_DIR}/data:/app/data
+    depends_on:
+      ml:
+        condition: service_healthy
+    networks:
+      - default    # accès Internet (APIs Meteora, Jupiter, RPC Solana)
+      - internal   # accès au service ML
+
+  # Dashboard Next.js, exposé via Caddy (auth HTTP Basic : DASHBOARD_PASSWORD)
+  dashboard:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dashboard
+    image: dlmm-dashboard:${IMAGE_TAG}
+    container_name: dlmm-${DLMM_ENV}-dashboard
+    restart: unless-stopped
+    env_file: ${ENV_DIR}/dashboard.env
+    environment:
+      DLMM_DB_PATH: /app/data/journal.db
+    volumes:
+      - ${ENV_DIR}/data:/app/data
+    networks:
+      - web
+
+  # Service ML (FastAPI) : réseau privé uniquement, jamais exposé
+  ml:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.ml
+    image: dlmm-ml:${IMAGE_TAG}
+    container_name: dlmm-${DLMM_ENV}-ml
+    restart: unless-stopped
+    environment:
+      MODELS_DIR: /models
+    volumes:
+      - ml_models:/models
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  ml_models:
+
+networks:
+  default:
+  internal:
+    internal: true   # pas d'accès Internet : seul l'agent parle au ML
+  web:
+    external: true   # réseau partagé avec Caddy

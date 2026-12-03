@@ -1,0 +1,15 @@
+# Contexte de build = racine du dépôt (deploy/docker-compose.yml : context: ..)
+.git
+.superpowers
+node_modules
+**/node_modules
+**/.next
+**/*.tsbuildinfo
+# journal SQLite local (racine seulement : src/data/ est du code)
+data
+.env
+**/.env.local
+**/.env.*.local
+ml/.venv
+**/__pycache__
+**/.pytest_cache
