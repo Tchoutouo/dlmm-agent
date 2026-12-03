@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests de deploy/vps/deploy.sh qui ne demandent ni Docker, ni Git, ni /opt/dlmm-agent :
 # toute requête non conforme doit être refusée (code 2) AVANT le moindre accès disque.
-# Le reste du comportement (verrou, branche, build, santé, retour arrière) est
-# vérifié sur le VPS (cf. docs/superpowers/plans/2026-12-02-deploiement-continu.md).
+# Le script est exécuté directement, comme le fait la commande forcée de la clé GitHub
+# (il doit donc être exécutable). Le reste du comportement (verrou, branche, build,
+# santé, retour arrière, nettoyage) est couvert par test_deploy_flow.sh.
 # Usage : bash deploy/vps/tests/test_deploy.sh
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,9 +17,9 @@ expect_refused() {
   local desc=$1 cmd=$2 out rc
   shift 2
   if [[ "$cmd" == "UNSET" ]]; then
-    out=$(env -u SSH_ORIGINAL_COMMAND bash "$DEPLOY" "$@" 2>&1); rc=$?
+    out=$(env -u SSH_ORIGINAL_COMMAND "$DEPLOY" "$@" 2>&1); rc=$?
   else
-    out=$(SSH_ORIGINAL_COMMAND="$cmd" bash "$DEPLOY" "$@" 2>&1); rc=$?
+    out=$(SSH_ORIGINAL_COMMAND="$cmd" "$DEPLOY" "$@" 2>&1); rc=$?
   fi
   if [[ $rc -eq 2 && "$out" == *"requête refusée"* ]]; then
     PASS=$((PASS + 1))
