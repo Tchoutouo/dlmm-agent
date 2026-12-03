@@ -8,4 +8,4 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 USER node
-CMD ["npx", "tsx", "src/paper.ts", "--loop"]
+CMD ["node", "-e", "process.exit(1)"]
