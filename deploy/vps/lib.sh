@@ -44,6 +44,23 @@ dashboard_ok() {
   [[ "${1-}" == "401" ]]
 }
 
+# restart_delta <redémarrages actuels> <redémarrages mesurés à la bascule> → nombre de
+# redémarrages survenus depuis la bascule. Un conteneur non recréé (même contenu
+# redéployé) garde son historique : seuls les redémarrages postérieurs comptent.
+# Référence vide → 0 ; compteur actuel inférieur à la référence → conteneur remplacé
+# depuis la mesure, son compteur est reparti de zéro.
+restart_delta() {
+  local now="${1-}" base="${2-}"
+  [[ "$now" =~ $UINT ]] || return 1
+  [[ -n "$base" ]] || base=0
+  [[ "$base" =~ $UINT ]] || return 1
+  if (( 10#$now >= 10#$base )); then
+    printf '%s\n' "$(( 10#$now - 10#$base ))"
+  else
+    printf '%s\n' "$(( 10#$now ))"
+  fi
+}
+
 # http_status_from_wget < sortie de `wget -S` (BusyBox) → affiche le dernier code
 # HTTP des lignes d'en-tête (« ␣␣HTTP/1.1 401 Unauthorized »), en ignorant la ligne
 # d'erreur « wget: server returned error: HTTP/1.1 … » ; échoue s'il n'y en a aucun.

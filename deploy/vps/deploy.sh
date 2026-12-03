@@ -110,15 +110,20 @@ log "mise en ligne : $env ← $tag (commit ${sha:0:7} ; version en place : ${cur
 up_ok=1
 compose "$tag" up -d --remove-orphans || up_ok=0
 
-# --- 8. Santé : ML healthy, dashboard en 401 (mot de passe actif), agent stable ≥ 90 s.
+# --- 8. Santé : ML healthy, dashboard en 401 (mot de passe actif), agent stable ≥ 90 s
+#        sans redémarrage DEPUIS la bascule (référence mesurée juste après `up`).
+restarts_of() { docker inspect -f '{{.RestartCount}}' "dlmm-$env-agent" 2>/dev/null || true; }
+base_rc=$(restarts_of)
+
 uptime_of() {
   local started
   started=$(docker inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null) || return 1
   printf '%s\n' "$(( $(date +%s) - $(date -d "$started" +%s) ))"
 }
 
+# wait_healthy <env> <redémarrages de l'agent mesurés à la bascule>
 wait_healthy() {
-  local e=$1 deadline reason ml code st rc up
+  local e=$1 base=${2-} deadline reason ml code st rc up
   deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
   while :; do
     reason=""
@@ -131,10 +136,10 @@ wait_healthy() {
     fi
     if [[ -z "$reason" ]]; then
       st=$(docker inspect -f '{{.State.Status}}' "dlmm-$e-agent" 2>/dev/null || true)
-      rc=$(docker inspect -f '{{.RestartCount}}' "dlmm-$e-agent" 2>/dev/null || true)
+      rc=$(restart_delta "$(docker inspect -f '{{.RestartCount}}' "dlmm-$e-agent" 2>/dev/null || true)" "$base" || true)
       up=$(uptime_of "dlmm-$e-agent" || true)
       if [[ "$rc" =~ ^[123456789][0123456789]*$ ]]; then
-        log "santé KO — agent : a redémarré $rc fois"
+        log "santé KO — agent : a redémarré $rc fois depuis la bascule"
         return 1
       fi
       agent_ok "$st" "$rc" "$up" || reason="agent : état ${st:-absent}, en marche depuis ${up:-?} s (90 s requis)"
@@ -182,7 +187,7 @@ cleanup() {
 }
 
 # --- 9. Succès : on enregistre la version et on nettoie.
-if (( up_ok )) && wait_healthy "$env"; then
+if (( up_ok )) && wait_healthy "$env" "$base_rc"; then
   if should_rotate "$cur" "$tag"; then
     printf '%s\n' "$cur" >"$envdir/previous"
   fi
@@ -196,7 +201,7 @@ fi
 log "ÉCHEC de la mise en ligne de $tag sur $env"
 if [[ -n "$cur" && "$cur" != "$tag" ]]; then
   log "retour arrière vers $cur…"
-  if compose "$cur" up -d --remove-orphans && wait_healthy "$env"; then
+  if compose "$cur" up -d --remove-orphans && wait_healthy "$env" "$(restarts_of)"; then
     log "RETOUR ARRIÈRE vers $cur (ok)"
   else
     log "RETOUR ARRIÈRE vers $cur (échec)"
