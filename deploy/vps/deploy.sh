@@ -126,7 +126,7 @@ wait_healthy() {
     [[ "$ml" == "healthy" ]] || reason="ML : ${ml:-absent}"
     if [[ -z "$reason" ]]; then
       code=$(docker exec caddy wget -q -S -T 5 -O /dev/null "http://dlmm-$e-dashboard:3000/" 2>&1 \
-        | awk '/HTTP\//{c=$2} END{print c}' || true)
+        | http_status_from_wget || true)
       dashboard_ok "$code" || reason="dashboard : HTTP ${code:-sans réponse} (401 attendu : appli en marche ET mot de passe actif)"
     fi
     if [[ -z "$reason" ]]; then

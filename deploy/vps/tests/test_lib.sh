@@ -74,6 +74,22 @@ expect_fail agent_ok running 0 ""                         # docker inspect en é
 expect_fail agent_ok running "" 300
 expect_fail agent_ok "" "" ""
 
+# --- http_status_from_wget : code HTTP lu dans les en-têtes de `wget -S` (BusyBox),
+#     jamais dans sa ligne d'erreur « wget: server returned error: HTTP/1.1 … »
+W401=$'  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized'
+W200=$'  HTTP/1.1 200 OK\n  Content-Type: text/html; charset=utf-8\n  Content-Length: 30326'
+W308_401=$'  HTTP/1.1 308 Permanent Redirect\n  Location: http://x/\n  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized'
+W502=$'  HTTP/1.1 502 Bad Gateway\nwget: server returned error: HTTP/1.1 502 Bad Gateway'
+WREFUSED="wget: can't connect to remote host (172.20.0.5): Connection refused"
+WBADADDR="wget: bad address 'dlmm-test-dashboard:3000'"
+expect_out "$(printf '%s\n' "$W401" | http_status_from_wget)" "401"
+expect_out "$(printf '%s\n' "$W200" | http_status_from_wget)" "200"
+expect_out "$(printf '%s\n' "$W308_401" | http_status_from_wget)" "401"   # dernier statut après redirection
+expect_out "$(printf '%s\n' "$W502" | http_status_from_wget)" "502"
+expect_out "$(printf '%s\n' "$WREFUSED" | http_status_from_wget)" ""      # pas de réponse HTTP
+expect_out "$(printf '%s\n' "$WBADADDR" | http_status_from_wget)" ""
+expect_fail http_status_from_wget </dev/null
+
 if (( FAIL > 0 )); then
   printf '%d échec(s) sur %d tests\n' "$FAIL" "$((PASS + FAIL))"
   exit 1
