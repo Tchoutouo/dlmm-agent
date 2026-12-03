@@ -74,6 +74,16 @@ expect_fail agent_ok running 0 ""                         # docker inspect en é
 expect_fail agent_ok running "" 300
 expect_fail agent_ok "" "" ""
 
+# --- restart_delta : redémarrages survenus DEPUIS la bascule (un conteneur non recréé,
+#     lors d'un redéploiement du même contenu, garde son historique de redémarrages)
+expect_out "$(restart_delta 3 3)" "0"      # conteneur non recréé, ancien plantage : ne compte pas
+expect_out "$(restart_delta 4 3)" "1"      # plantage depuis la bascule
+expect_out "$(restart_delta 0 0)" "0"
+expect_out "$(restart_delta 1 "")" "1"     # référence inconnue (conteneur absent à la mesure) : tout compte
+expect_out "$(restart_delta 2 5)" "2"      # conteneur remplacé depuis la mesure : compteur reparti de zéro
+expect_fail restart_delta "" 0             # docker inspect en échec
+expect_fail restart_delta 1 abc
+
 # --- http_status_from_wget : code HTTP lu dans les en-têtes de `wget -S` (BusyBox),
 #     jamais dans sa ligne d'erreur « wget: server returned error: HTTP/1.1 … »
 W401=$'  HTTP/1.1 401 Unauthorized\nwget: server returned error: HTTP/1.1 401 Unauthorized'
