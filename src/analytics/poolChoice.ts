@@ -97,6 +97,7 @@ export function withFeeConcentration(
   const opportunity: ScoredOpportunity = {
     ...choice.opportunity,
     estimatedFeeApr: choice.opportunity.estimatedFeeApr * k,
+    feeConcentration: k,
     reasons: [...choice.opportunity.reasons, note],
   };
   const analysis = deepAnalyze(opportunity, candles, options);

@@ -6,16 +6,36 @@ import type { TradeJournal } from "../journal/journal.js";
 import {
   markPaperPosition,
   paperCloseOutcome,
-  isDue,
+  paperExitReason,
+  type PaperExitRules,
   type PaperPosition,
 } from "./paperPnl.js";
 import { config } from "../config.js";
 import { trackDailyLoss } from "../risk/dailyLoss.js";
 import type { PositionShape } from "../analytics/positionPlan.js";
 
+/** Règles de sortie du live (même configuration) appliquées au paper. */
+export function paperExitRulesFromConfig(c = config): PaperExitRules {
+  return {
+    holdingDays: c.PAPER_HOLDING_DAYS,
+    takeProfitPct: c.TAKE_PROFIT_PCT,
+    stopLossPct: c.STOP_LOSS_PCT,
+    rebalanceOutOfRangeMin: c.REBALANCE_OUT_OF_RANGE_MIN,
+    rebalanceMinFeesUsd: c.REBALANCE_MIN_FEES_USD,
+    closeIfOutOfRangeH: c.CLOSE_IF_OUT_OF_RANGE_H,
+  };
+}
+
+/** Position papier clôturée par `closeExits`. */
+export interface PaperClose {
+  poolName: string;
+  reason: string;
+  realizedPnlUsd: number;
+}
+
 /**
  * Broker de paper trading : tient des positions simulées persistées, les marque
- * au marché et les clôture à l'échéance. Aucune transaction réelle.
+ * au marché et les clôture selon les règles du live. Aucune transaction réelle.
  *
  * Partage le fichier SQLite du journal pour que `recordOutcome` boucle l'issue
  * sur l'entrée ENTER d'origine (alimente l'Agent 5).
@@ -65,6 +85,14 @@ export class PaperBroker {
     if (!cols.includes("quote_usd_entry")) {
       this.db.exec(`ALTER TABLE paper_positions ADD COLUMN quote_usd_entry REAL NOT NULL DEFAULT 0`);
     }
+    // Fees horaires : facteur de concentration (0 = position antérieure, APR d'entrée)
+    if (!cols.includes("fee_factor")) {
+      this.db.exec(`ALTER TABLE paper_positions ADD COLUMN fee_factor REAL NOT NULL DEFAULT 0`);
+    }
+    // Sorties du live : début de la sortie de range en cours (NULL = dans le range)
+    if (!cols.includes("oor_since_sec")) {
+      this.db.exec(`ALTER TABLE paper_positions ADD COLUMN oor_since_sec INTEGER`);
+    }
     if (!this.db.prepare(`SELECT 1 FROM paper_meta WHERE key='cash'`).get()) {
       const set = this.db.prepare(`INSERT INTO paper_meta(key,value) VALUES(?,?)`);
       set.run("cash", initialCashUsd);
@@ -102,6 +130,11 @@ export class PaperBroker {
     binStep?: number;
     /** Prix USD du quote à l'ouverture (valorisation USD des pools non stables). */
     quoteUsdEntry?: number;
+    /**
+     * Facteur de concentration des fees (fees horaires × facteur). Absent : APR
+     * d'entrée figé (ancien modèle, gardé pour la compatibilité).
+     */
+    feeFactor?: number;
   }): number {
     const cash = this.meta("cash");
     if (p.sizeUsd > cash) throw new Error("Cash papier insuffisant");
@@ -109,13 +142,14 @@ export class PaperBroker {
       .prepare(
         `INSERT INTO paper_positions
          (journal_id,pool_address,pool_name,mint_x,mint_y,size_usd,value_usd,
-          entry_price,range_low,range_high,fee_apr,opened_at_sec,last_mark_sec,shape,bin_step,quote_usd_entry)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          entry_price,range_low,range_high,fee_apr,opened_at_sec,last_mark_sec,shape,bin_step,quote_usd_entry,fee_factor)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
       )
       .run(
         p.journalId ?? null, p.poolAddress, p.poolName, p.mintX, p.mintY,
         p.sizeUsd, p.sizeUsd, p.entryPrice, p.rangeLow, p.rangeHigh,
-        p.feeAprAnnual, p.nowSec, p.nowSec, p.shape ?? "spot", p.binStep ?? 0, p.quoteUsdEntry ?? 0
+        p.feeAprAnnual, p.nowSec, p.nowSec, p.shape ?? "spot", p.binStep ?? 0, p.quoteUsdEntry ?? 0,
+        p.feeFactor ?? 0
       );
     this.setMeta("cash", cash - p.sizeUsd);
     return Number(info.lastInsertRowid);
@@ -129,20 +163,25 @@ export class PaperBroker {
     return rows.map(rowToPosition);
   }
 
-  /** Marque toutes les positions ouvertes au prix courant fourni. */
+  /**
+   * Marque toutes les positions ouvertes au prix courant fourni.
+   * `hourlyFeeRateOf` : part de la TVL versée en fees par la pool sur la dernière
+   * heure (fraction) — base des fees des positions au modèle horaire.
+   */
   markAll(
     priceOf: (poolAddress: string) => number | undefined,
     nowSec: number,
-    quoteUsdOf?: (mint: string) => number | undefined
+    quoteUsdOf?: (mint: string) => number | undefined,
+    hourlyFeeRateOf?: (poolAddress: string) => number | undefined
   ): void {
     for (const pos of this.listOpen()) {
       const price = priceOf(pos.poolAddress);
       if (price === undefined) continue;
-      const mark = markPaperPosition(pos, price, nowSec, quoteUsdOf?.(pos.mintY));
+      const mark = markPaperPosition(pos, price, nowSec, quoteUsdOf?.(pos.mintY), hourlyFeeRateOf?.(pos.poolAddress));
       this.db
         .prepare(
           `UPDATE paper_positions
-           SET value_usd=?, accrued_fees=?, ever_out=?, last_mark_sec=?
+           SET value_usd=?, accrued_fees=?, ever_out=?, last_mark_sec=?, oor_since_sec=?
            WHERE id=?`
         )
         .run(
@@ -150,34 +189,39 @@ export class PaperBroker {
           mark.accruedFeesUsd,
           pos.everOutOfRange || !mark.inRange ? 1 : 0,
           nowSec,
+          mark.outOfRangeSinceSec,
           pos.id
         );
     }
   }
 
   /**
-   * Clôture les positions ayant atteint leur horizon, réalise le PnL, rend le
-   * cash et boucle l'issue sur le journal (recordOutcome).
+   * Clôture les positions selon les règles du live (paperExitReason : rebalancing
+   * hors range, position morte, TP/SL, échéance), à appeler juste après markAll.
+   * Réalise le PnL coût d'aller-retour déduit (`costPct`, % de la mise), rend le
+   * cash et boucle l'issue sur le journal (recordOutcome), motif compris.
    */
-  closeDue(
+  closeExits(
     priceOf: (poolAddress: string) => number | undefined,
     nowSec: number,
-    holdingDays: number,
     journal: TradeJournal,
-    quoteUsdOf?: (mint: string) => number | undefined
-  ): number {
-    let closed = 0;
+    quoteUsdOf?: (mint: string) => number | undefined,
+    rules: PaperExitRules = paperExitRulesFromConfig(),
+    costPct: number = config.PAPER_TRADE_COST_PCT
+  ): PaperClose[] {
+    const closed: PaperClose[] = [];
     for (const pos of this.listOpen()) {
-      if (!isDue(pos, nowSec, holdingDays)) continue;
       const price = priceOf(pos.poolAddress);
       if (price === undefined) continue;
       const mark = markPaperPosition(pos, price, nowSec, quoteUsdOf?.(pos.mintY));
-      const outcome = paperCloseOutcome(pos, mark, nowSec);
+      const reason = paperExitReason(pos, mark, nowSec, rules);
+      if (reason === null) continue;
+      const outcome = paperCloseOutcome(pos, mark, nowSec, costPct);
 
       this.db
         .prepare(`UPDATE paper_positions SET status='CLOSED', value_usd=0 WHERE id=?`)
         .run(pos.id);
-      this.setMeta("cash", this.meta("cash") + mark.markValueUsd);
+      this.setMeta("cash", this.meta("cash") + mark.markValueUsd - outcome.costUsd);
 
       if (pos.journalId !== undefined) {
         journal.recordOutcome(pos.journalId, {
@@ -185,10 +229,10 @@ export class PaperBroker {
           feesCollectedUsd: outcome.feesCollectedUsd,
           wentOutOfRange: outcome.wentOutOfRange,
           holdingDays: outcome.holdingDays,
-          notes: "paper",
+          notes: `paper — ${reason}`,
         });
       }
-      closed++;
+      closed.push({ poolName: pos.poolName, reason, realizedPnlUsd: outcome.realizedPnlUsd });
     }
     return closed;
   }
@@ -253,5 +297,7 @@ function rowToPosition(r: Record<string, unknown>): PaperPosition {
     shape: (r.shape as PositionShape | undefined) ?? "spot",
     binStep: (r.bin_step as number | undefined) || undefined,
     quoteUsdEntry: (r.quote_usd_entry as number | undefined) || undefined,
+    feeFactor: (r.fee_factor as number | undefined) || undefined,
+    outOfRangeSinceSec: (r.oor_since_sec as number | null | undefined) ?? null,
   };
 }

@@ -81,7 +81,9 @@ export interface Pool {
   apr: number;
   volume24h: number;
   fees24h: number;
-  feeTvl24h: number; // ratio fees/TVL sur 24h
+  /** Fees/TVL sur 24 h, EN POURCENT (fee_tvl_ratio de l'API : 0,27 = 0,27 %). */
+  feeTvl24h: number;
+  /** Fees/TVL sur la dernière heure, EN POURCENT (÷ 100 pour une fraction). */
   feeTvl1h: number;
   isVerified: boolean;
   isBlacklisted: boolean;
@@ -117,6 +119,12 @@ export interface ScoredOpportunity {
     depthScore: number;
   };
   estimatedFeeApr: number; // APR proxy annualisé à partir des fees 24h
+  /**
+   * Facteur de concentration des fees déjà appliqué à estimatedFeeApr (part réelle
+   * des fees dans les bins de la position, mesurée on-chain et plafonnée, voir
+   * withFeeConcentration). Absent = 1. Le paper l'applique aux fees de chaque heure.
+   */
+  feeConcentration?: number;
   reasons: string[]; // explications lisibles, alimentent le journal
   /**
    * Autres pools du même token (autres bin steps / quotes) passant les filtres de

@@ -66,6 +66,14 @@ describe("approbations supervisées — revalidation avant ouverture (faille H2)
     expect(queue.listByStatus("EXECUTED")).toHaveLength(1);
   });
 
+  it("la position revalidée passe aux fees horaires (facteur non mesurable → 1)", async () => {
+    const p = pool();
+    const { broker, queue, clients } = setup({ [p.address]: p });
+    queue.decide(queue.enqueue(request(p), minutesAgo(10)), true);
+    await openApprovedProposals(broker, clients, queue, now);
+    expect(broker.listOpen()[0]!.feeFactor).toBe(1);
+  });
+
   it(`expire une approbation de plus de APPROVAL_TTL_MIN (${config.APPROVAL_TTL_MIN} min)`, async () => {
     const p = pool();
     const { broker, queue, clients } = setup({ [p.address]: p });

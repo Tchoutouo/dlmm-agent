@@ -44,7 +44,7 @@ Scanner (Agent 1, étage 1) → Analyse (Agent 1, étage 2) → Risque (Agent 2,
 ```bash
 npm install          # Node ≥ 20 ; better-sqlite3 se compile (toolchain C requis)
 cp .env.example .env # configuration sûre par défaut : devnet + DRY_RUN=true
-npm test             # 207 tests (src/ et test/), hors-ligne
+npm test             # 352 tests (src/ et test/), hors-ligne
 npm run typecheck
 ```
 
@@ -371,8 +371,9 @@ tout capital.**
 transaction. Chaque tick :
 
 1. **gère les positions vivantes** : il récupère le prix courant de chaque pool,
-   marque les positions au marché (valeur LP + fees accumulés au prorata du temps
-   passé en range) et clôture celles ayant atteint `PAPER_HOLDING_DAYS` ;
+   marque les positions au marché (valeur LP + fees de l'heure écoulée si le prix
+   est dans le range) et clôture celles qui sortent selon **les mêmes règles que
+   le live** (voir ci-dessous) ;
 2. **boucle l'issue sur le journal** (`recordOutcome` sur l'entrée ENTER d'origine)
    → l'Agent 5 apprend de résultats sur prix réels ;
 3. **décide et ouvre** : il rejoue le graphe d'orchestration, dont l'exécuteur est
@@ -381,6 +382,21 @@ transaction. Chaque tick :
 `--loop` répète le tick toutes les heures. C'est le pont vers l'Agent 3 : ce
 dernier remplacera simplement l'exécuteur papier par le SDK réel — même interface.
 
+- **Fees au taux réel de chaque heure** : une position dans le range touche
+  `mise × facteur de concentration × fees/TVL de la pool sur la dernière heure`
+  (`fee_tvl_ratio` 1 h de l'API, exprimé en %). L'ancien calcul prolongeait sur
+  toute la détention l'APR des 24 h précédant l'entrée ; or l'agent entre souvent
+  juste après un pic d'activité. Du 2 au 20 décembre 2026, le volume pendant la
+  détention ne valait que 0,60 à 0,76 fois celui des 24 h précédentes (pondéré
+  par les fees), et le paper surestimait les fees d'autant. Les positions ouvertes
+  avant ce changement gardent l'ancien calcul jusqu'à leur clôture.
+- **Coût d'aller-retour** : `PAPER_TRADE_COST_PCT` (0,2 %, comme le backtest) est
+  déduit du PnL à chaque clôture.
+- **Sorties identiques au live** : hors range depuis `REBALANCE_OUT_OF_RANGE_MIN`
+  (90 min), la position est clôturée si ses fees atteignent `REBALANCE_MIN_FEES_USD`
+  (2 $), sinon gardée jusqu'à `CLOSE_IF_OUT_OF_RANGE_H` (6 h, position morte) ;
+  puis take-profit / stop-loss (`TAKE_PROFIT_PCT` / `STOP_LOSS_PCT`, fees
+  comprises) ; puis échéance. Le motif est noté au journal (`paper — <motif>`).
 - **Valorisation USD** : le prix USD du quote est mémorisé à l'ouverture, et la
   valeur de la position suit sa variation (une baisse de SOL se voit dans le PnL).
 - **Forme des positions** : `PAPER_STRATEGY=spot` (défaut) ou `sol_bidask`

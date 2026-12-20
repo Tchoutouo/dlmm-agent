@@ -1,15 +1,20 @@
 import type { Metadata } from "next";
-import { Fraunces, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const display = Fraunces({
-  subsets: ["latin"],
-  weight: ["500", "600"],
+// Polices hébergées dans le dépôt : sous-ensemble latin des fichiers variables de
+// Google Fonts, licence SIL OFL (app/fonts/OFL-*.txt). Avec next/font/google, chaque
+// build les téléchargeait, et selon le réseau de la machine de build Google renvoie
+// parfois des URL sans extension que Next 15.5 ne sait pas lire : le build échouait.
+const display = localFont({
+  src: "./fonts/fraunces-latin.woff2",
+  weight: "500 600",
   variable: "--font-display",
+  adjustFontFallback: "Times New Roman", // police à empattements, comme next/font/google
 });
-const mono = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
+const mono = localFont({
+  src: "./fonts/jetbrains-mono-latin.woff2",
+  weight: "400 500",
   variable: "--font-mono",
 });
 
