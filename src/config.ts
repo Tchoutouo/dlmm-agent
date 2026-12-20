@@ -108,6 +108,8 @@ const schema = z.object({
   // Backtest : coût d'un aller-retour (swaps pour entrer/sortir de la pool, frais
   // réseau), en % de la taille, prélevé sur chaque position simulée.
   BACKTEST_TRADE_COST_PCT: z.coerce.number().min(0).default(0.2),
+  // Paper trading : même coût d'aller-retour, en % de la mise, déduit à chaque clôture.
+  PAPER_TRADE_COST_PCT: z.coerce.number().min(0).default(0.2),
   // Univers de pools de l'agent : "all" (toutes catégories) ou "bluechip_sol"
   // (token blue chip coté en SOL : JUP-SOL, cbBTC-SOL…). Les blue chips sont
   // identifiés par MINT, jamais par symbole (un memecoin peut s'appeler « BTC »).

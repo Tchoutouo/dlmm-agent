@@ -2,7 +2,10 @@ import { describe, it, expect } from "vitest";
 import {
   markPaperPosition,
   paperCloseOutcome,
+  paperExitReason,
   isDue,
+  type PaperExitRules,
+  type PaperMark,
   type PaperPosition,
 } from "../src/paper/paperPnl.js";
 
@@ -86,5 +89,112 @@ describe("isDue", () => {
     const p = pos();
     expect(isDue(p, p.openedAtSec + 0.5 * DAY, 1)).toBe(false);
     expect(isDue(p, p.openedAtSec + 1 * DAY, 1)).toBe(true);
+  });
+});
+
+const HOUR = 3_600;
+
+describe("markPaperPosition — fees horaires (taux réel de la dernière heure)", () => {
+  it("fees = mise × facteur de concentration × fees/TVL de la dernière heure, au prorata du temps", () => {
+    const p = pos({ feeFactor: 1.5, feeAprAnnual: 99 }); // l'APR figé à l'entrée n'est plus utilisé
+    const m = markPaperPosition(p, 100, p.lastMarkAtSec + HOUR, undefined, 0.0002);
+    expect(m.feeAccruedNow).toBeCloseTo(1000 * 1.5 * 0.0002, 10); // 0,30 $
+  });
+
+  it("aucun fee hors range", () => {
+    const p = pos({ feeFactor: 1 });
+    expect(markPaperPosition(p, 120, p.lastMarkAtSec + HOUR, undefined, 0.01).feeAccruedNow).toBe(0);
+  });
+
+  it("taux inconnu : aucun fee, plutôt que l'APR figé à l'entrée", () => {
+    const p = pos({ feeFactor: 1, feeAprAnnual: 50 });
+    expect(markPaperPosition(p, 100, p.lastMarkAtSec + HOUR).feeAccruedNow).toBe(0);
+  });
+
+  it("position ouverte avant ce modèle (sans facteur) : APR d'entrée conservé jusqu'à sa clôture", () => {
+    const p = pos(); // 0,365 d'APR, pas de facteur
+    expect(markPaperPosition(p, 100, p.lastMarkAtSec + DAY, undefined, 0.5).feeAccruedNow).toBeCloseTo(1.0, 6);
+  });
+});
+
+describe("markPaperPosition — durée hors range", () => {
+  it("retient le premier marquage hors range, le garde, puis l'oublie au retour dans le range", () => {
+    const t = pos().lastMarkAtSec;
+    expect(markPaperPosition(pos(), 120, t + HOUR).outOfRangeSinceSec).toBe(t + HOUR);
+    const still = pos({ outOfRangeSinceSec: t + HOUR, lastMarkAtSec: t + HOUR });
+    expect(markPaperPosition(still, 125, t + 2 * HOUR).outOfRangeSinceSec).toBe(t + HOUR);
+    const back = pos({ outOfRangeSinceSec: t + HOUR, lastMarkAtSec: t + 2 * HOUR });
+    expect(markPaperPosition(back, 100, t + 3 * HOUR).outOfRangeSinceSec).toBeNull();
+  });
+});
+
+describe("paperCloseOutcome — coût d'aller-retour", () => {
+  it("déduit le coût (en % de la mise) du PnL réalisé", () => {
+    const p = pos();
+    const at = p.openedAtSec + DAY;
+    const m = markPaperPosition(p, 100, at); // prix inchangé : seulement 1 $ de fees
+    const out = paperCloseOutcome(p, m, at, 0.2);
+    expect(out.costUsd).toBeCloseTo(2, 10); // 0,2 % de 1 000 $
+    expect(out.realizedPnlUsd).toBeCloseTo(m.accruedFeesUsd - 2, 6);
+  });
+});
+
+describe("paperExitReason — mêmes sorties que le live (live.ts)", () => {
+  const rules: PaperExitRules = {
+    holdingDays: 1,
+    takeProfitPct: 15,
+    stopLossPct: 8,
+    rebalanceOutOfRangeMin: 90,
+    rebalanceMinFeesUsd: 2,
+    closeIfOutOfRangeH: 6,
+  };
+  const t0 = pos().openedAtSec;
+  const mark = (o: Partial<PaperMark> = {}): PaperMark => ({
+    lpValueUsd: 1000,
+    accruedFeesUsd: 0,
+    feeAccruedNow: 0,
+    markValueUsd: 1000,
+    inRange: true,
+    outOfRangeSinceSec: null,
+    ...o,
+  });
+
+  it("dans le range, avant l'échéance, sans seuil atteint : garde la position", () => {
+    expect(paperExitReason(pos(), mark(), t0 + 6 * HOUR, rules)).toBeNull();
+  });
+
+  it("clôture à l'échéance", () => {
+    expect(paperExitReason(pos(), mark(), t0 + DAY, rules)).toMatch(/échéance/);
+  });
+
+  it("take-profit : rendement (fees comprises) ≥ +15 %", () => {
+    expect(paperExitReason(pos(), mark({ markValueUsd: 1150 }), t0 + HOUR, rules)).toMatch(/^TP/);
+  });
+
+  it("stop-loss : rendement ≤ −8 %", () => {
+    expect(paperExitReason(pos(), mark({ markValueUsd: 920 }), t0 + HOUR, rules)).toMatch(/^SL/);
+  });
+
+  it("hors range depuis 90 min avec au moins 2 $ de fees : clôture (rebalancing sans réouverture)", () => {
+    const m = mark({ inRange: false, outOfRangeSinceSec: t0 + HOUR, accruedFeesUsd: 2 });
+    expect(paperExitReason(pos(), m, t0 + HOUR + 90 * 60, rules)).toMatch(/hors range/);
+  });
+
+  it("hors range depuis moins de 90 min : gardée", () => {
+    const m = mark({ inRange: false, outOfRangeSinceSec: t0, accruedFeesUsd: 5 });
+    expect(paperExitReason(pos(), m, t0 + HOUR, rules)).toBeNull();
+  });
+
+  it("hors range avec moins de 2 $ de fees : gardée jusqu'à 6 h, puis clôturée (position morte)", () => {
+    const m = mark({ inRange: false, outOfRangeSinceSec: t0, accruedFeesUsd: 1 });
+    expect(paperExitReason(pos(), m, t0 + 5 * HOUR, rules)).toBeNull();
+    expect(paperExitReason(pos(), m, t0 + 6 * HOUR + 60, rules)).toMatch(/position morte/);
+  });
+
+  it("règles à 0 : désactivées, seule l'échéance reste", () => {
+    const off = { ...rules, takeProfitPct: 0, stopLossPct: 0, rebalanceOutOfRangeMin: 0, closeIfOutOfRangeH: 0 };
+    const m = mark({ markValueUsd: 500, inRange: false, outOfRangeSinceSec: t0, accruedFeesUsd: 9 });
+    expect(paperExitReason(pos(), m, t0 + 12 * HOUR, off)).toBeNull();
+    expect(paperExitReason(pos(), m, t0 + DAY, off)).toMatch(/échéance/);
   });
 });

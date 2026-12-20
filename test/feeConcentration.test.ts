@@ -87,6 +87,11 @@ describe("withFeeConcentration : APR attendu et verdict ajustés", () => {
     const base = chooseCoveredPool(opp(pool()), candles);
     expect(withFeeConcentration(base, candles, null)).toBe(base);
   });
+  it("garde le facteur appliqué sur l'opportunité (fees horaires du paper)", () => {
+    const base = chooseCoveredPool(opp(pool()), candles);
+    expect(withFeeConcentration(base, candles, 7.6).opportunity.feeConcentration).toBe(appliedFeeFactor(7.6));
+    expect(withFeeConcentration(base, candles, 0.5).opportunity.feeConcentration).toBe(0.5);
+  });
   it("spotPositionBins compte les bins de la position exécutable", () => {
     const bins = spotPositionBins(chooseCoveredPool(opp(pool()), candles));
     expect(bins).toBeGreaterThan(0);
@@ -110,6 +115,20 @@ describe("orchestrateur : getFeeConcentration ajuste l'APR de la pool retenue", 
     const out = await buildOrchestrator(deps).compile().invoke({ mode: "autonomous" });
     expect(out.decisions[0]!.decision).toBe("ENTER");
     expect(executedApr).toBeCloseTo(opp(rich).estimatedFeeApr * 1.5, 10);
+  });
+  it("le facteur appliqué accompagne la candidate jusqu'à l'exécution", async () => {
+    let executedFactor: number | undefined;
+    const deps: OrchestratorDeps = {
+      scanMarket: async () => [opp(pool({ fees24h: 2_000 }))],
+      getCandles: async () => candles,
+      getQuoteUsdPrice: async () => 100,
+      getSnapshot: () => ({ navUsd: 1e5, cashUsd: 1e5, deployedUsd: 0, peakNavUsd: 1e5, drawdownPct: 0, positions: [], exposureByPool: {} }),
+      recordDecision: () => 1,
+      getFeeConcentration: async () => 1.5,
+      executePosition: async (p) => ((executedFactor = p.candidate.feeConcentration), { ok: true, note: "", mode: "PAPER" }),
+    };
+    await buildOrchestrator(deps).compile().invoke({ mode: "autonomous" });
+    expect(executedFactor).toBe(1.5);
   });
 });
 
